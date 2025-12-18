@@ -10,7 +10,15 @@
 - [README.md](file://README.md)
 - [algorithm_dev_tutorial.md](file://algorithm_dev_tutorial.md)
 - [spec.md](file://spec.md)
+- [v0.0.6.md](file://docs/release-notes/v0.0.6.md)
 </cite>
+
+## 更新摘要
+**变更内容**
+- 新增 `--full` 和 `--legacy-validate` 选项说明
+- 增加完整适配器握手验证流程说明
+- 更新使用示例以反映新选项
+- 更新故障排查指南以包含新验证模式
 
 ## 目录
 1. [简介](#简介)
@@ -111,9 +119,15 @@ CLI-->>U : 打印人类可读或 JSON 报告并设置退出码
   - --manifest：显式指定 manifest.json 路径（可替代 project）
   - --zip：离线交付 zip 包路径（校验 wheels/ 与必需文件）
   - --json：以 JSON 输出结果
+  - --full：使用适配器子进程执行完整握手与 pre/execute 校验
+  - --entry：显式指定入口 <module:Class>，用于 --full 模式
+  - --legacy-validate：使用旧的本地导入校验路径
+  - --tail-logs：在 --full 模式下实时输出子进程日志
 - 行为
   - 默认输出人类可读清单（逐项通过/失败与提示）
   - 通过返回 0，否则返回 1
+  - 当使用 --full 选项时，会启动适配器子进程进行完整握手验证
+  - 当使用 --legacy-validate 选项时，使用旧的本地导入校验路径
 
 章节来源
 - [cli.py](file://procvision_algorithm_sdk/cli.py#L494-L556)
@@ -209,6 +223,25 @@ FailDefCount --> End
 章节来源
 - [cli.py](file://procvision_algorithm_sdk/cli.py#L62-L145)
 
+### 完整适配器握手验证
+当使用 `--full` 选项时，validate 命令会启动适配器子进程执行完整握手验证，包括：
+- 启动适配器进程并等待 hello 帧
+- 发送 hello 响应完成握手
+- 发送 pre 执行调用并验证结果
+- 发送 execute 执行调用并验证结果
+- 发送 shutdown 命令结束会话
+
+验证检查项包括：
+- adapter_hello：适配器成功启动并发送 hello 帧
+- pre_result：pre 执行调用返回有效结果
+- execute_result：execute 执行调用返回有效结果
+- execute_result_status：execute 返回结果状态有效
+- defect_rects_limit：缺陷矩形数量限制检查
+
+章节来源
+- [cli.py](file://procvision_algorithm_sdk/cli.py#L758-L827)
+- [v0.0.6.md](file://docs/release-notes/v0.0.6.md#L8-L9)
+
 ### ZIP 离线包校验
 - 打开离线包
 - 检查是否包含 manifest.json
@@ -241,6 +274,9 @@ validate 返回的 JSON 报告包含两个顶层字段：
 - 验证项目：procvision-cli validate ./algorithm-example
 - 验证离线包：procvision-cli validate --zip ./algo.zip
 - 以 JSON 输出：procvision-cli validate ./algorithm-example --json
+- 使用完整适配器验证：procvision-cli validate ./algorithm-example --full
+- 使用旧验证模式：procvision-cli validate ./algorithm-example --legacy-validate
+- 使用完整验证并实时输出日志：procvision-cli validate ./algorithm-example --full --tail-logs
 
 输出解读：
 - 人类可读输出：每行一个检查项，通过显示“✅”，失败显示“❌”，并附带简要说明
@@ -254,10 +290,19 @@ validate 返回的 JSON 报告包含两个顶层字段：
 - 测试用例：缺失清单
   - 场景：传入不存在的项目路径
   - 期望：summary.status == "FAIL"
-  - 诊断：检查 manifest.json 是否存在于项目根目录或替代路径；确认路径拼接逻辑与权限
+  - 处理：检查 manifest.json 是否存在于项目根目录或替代路径；确认路径拼接逻辑与权限
+- 测试用例：适配器启动失败
+  - 场景：使用 --full 选项但适配器无法启动
+  - 期望：adapter_start 检查项失败
+  - 处理：检查项目路径、环境变量和适配器模块是否存在
+- 测试用例：握手失败
+  - 场景：适配器未返回 hello 帧
+  - 期望：adapter_hello 检查项失败
+  - 处理：检查适配器实现是否正确发送 hello 帧
 
 章节来源
 - [test_cli_validate.py](file://tests/test_cli_validate.py#L1-L11)
+- [cli.py](file://procvision_algorithm_sdk/cli.py#L758-L827)
 
 ## 依赖关系分析
 validate 命令依赖以下模块与文件：
@@ -292,6 +337,7 @@ VAL --> EX
 - validate 仅做冒烟测试，不进行实际图像推理，因此耗时极短
 - 若 ZIP 校验失败，validate 会记录 zip_open 失败并继续统计其他检查项
 - 建议在 CI 中将 validate 作为前置检查，尽早暴露清单与入口问题
+- 使用 --full 选项时，由于需要启动子进程，耗时会稍长
 
 ## 故障排查指南
 - manifest.json 不存在或不可解析
@@ -318,16 +364,20 @@ VAL --> EX
 - ZIP 校验失败
   - 现象：zip_manifest、zip_requirements、zip_wheels、zip_open 失败
   - 处理：确认离线包包含 manifest.json、requirements.txt、wheels/；若 zip_open 失败，检查 ZIP 文件完整性与权限
+- 适配器验证失败
+  - 现象：adapter_hello、pre_result、execute_result 等检查项失败
+  - 处理：检查适配器实现是否正确处理握手和调用协议；使用 --tail-logs 查看详细日志
 
 章节来源
 - [cli.py](file://procvision_algorithm_sdk/cli.py#L62-L145)
 - [algorithm_dev_tutorial.md](file://algorithm_dev_tutorial.md#L130-L160)
 
 ## 结论
-validate 命令提供了对算法包结构与接口的全面冒烟校验，能够快速发现清单缺失、入口类问题、接口返回结构异常以及离线包缺失关键文件等常见问题。通过理解报告结构与失败项含义，开发者可以高效定位并修复问题，提升交付质量与稳定性。
+validate 命令提供了对算法包结构与接口的全面冒烟校验，能够快速发现清单缺失、入口类问题、接口返回结构异常以及离线包缺失关键文件等常见问题。通过理解报告结构与失败项含义，开发者可以高效定位并修复问题，提升交付质量与稳定性。新增的 --full 和 --legacy-validate 选项为开发者提供了更灵活的验证方式，支持完整适配器握手验证和旧验证模式的兼容。
 
 ## 附录
 - 参考规范与教程
   - CLI 参考与约束：[algorithm_dev_tutorial.md](file://algorithm_dev_tutorial.md#L130-L160)
   - 接口要点与最小实现：[README.md](file://README.md#L1-L116)
   - 规范与命令说明：[spec.md](file://spec.md#L823-L852)
+  - 版本变更说明：[v0.0.6.md](file://docs/release-notes/v0.0.6.md)

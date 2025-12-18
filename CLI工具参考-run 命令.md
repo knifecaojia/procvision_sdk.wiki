@@ -12,7 +12,16 @@
 - [algorithm_dev_tutorial.md](file://algorithm_dev_tutorial.md)
 - [algorithm_dev_quickstart.md](file://algorithm_dev_quickstart.md)
 - [test_cli.py](file://tests/test_cli.py)
+- [runner_spec.md](file://runner_spec.md)
+- [protocol_adapter_spec.md](file://protocol_adapter_spec.md)
 </cite>
+
+## 更新摘要
+**变更内容**
+- 在“详细组件分析”和“参数详解”部分新增了关于 `--legacy-run` 标志的说明。
+- 更新了“架构总览”时序图，以反映适配器子进程模式作为默认执行方式。
+- 在“开发调试中的作用”部分补充了关于 `--tail-logs` 标志的说明。
+- 更新了“故障排查指南”，以包含与适配器模式相关的错误。
 
 ## 目录
 1. [简介](#简介)
@@ -69,12 +78,13 @@ CLI --> Manifest["algorithm-example/manifest.json<br/>算法清单"]
 - [shared_memory.py](file://procvision_algorithm_sdk/shared_memory.py#L1-L53)
 
 ## 架构总览
-下面的时序图展示了 run 命令从参数解析到最终输出的关键调用链路。
+下面的时序图展示了 run 命令从参数解析到最终输出的关键调用链路。自 v0.0.6 版本起，`run` 命令默认使用适配器子进程模式（`run_adapter`）执行，以更真实地模拟生产环境。开发者可通过 `--legacy-run` 标志回退到旧的直接导入模式。
 
 ```mermaid
 sequenceDiagram
 participant User as "用户"
 participant CLI as "procvision_algorithm_sdk/cli.py"
+participant Adapter as "适配器子进程"
 participant Base as "BaseAlgorithm"
 participant Session as "Session"
 participant SHM as "共享内存接口"
@@ -84,14 +94,16 @@ CLI->>CLI : 加载 manifest.json
 CLI->>CLI : 导入入口类
 CLI->>Session : 创建 Session(id, context)
 CLI->>SHM : 写入图片字节到模拟共享内存
-CLI->>Base : setup()
-CLI->>Base : on_step_start(step_index, session, context)
-CLI->>Base : pre_execute(step_index, pid, session, user_params, shared_mem_id, image_meta)
+CLI->>Adapter : 启动适配器子进程
+Adapter->>Base : setup()
+Adapter->>Base : on_step_start(step_index, session, context)
+Adapter->>Base : pre_execute(step_index, pid, session, user_params, shared_mem_id, image_meta)
 Base->>SHM : 读取共享内存图像
-CLI->>Base : execute(step_index, pid, session, user_params, shared_mem_id, image_meta)
+Adapter->>Base : execute(step_index, pid, session, user_params, shared_mem_id, image_meta)
 Base->>SHM : 读取共享内存图像
-CLI->>Base : on_step_finish(step_index, session, execute_result)
-CLI->>Base : teardown()
+Adapter->>Base : on_step_finish(step_index, session, execute_result)
+Adapter->>Base : teardown()
+CLI->>Adapter : 发送 shutdown 指令
 CLI-->>User : 输出 JSON 或人类可读结果
 ```
 
@@ -101,6 +113,8 @@ CLI-->>User : 输出 JSON 或人类可读结果
 - [base.py](file://procvision_algorithm_sdk/base.py#L1-L58)
 - [session.py](file://procvision_algorithm_sdk/session.py#L1-L36)
 - [shared_memory.py](file://procvision_algorithm_sdk/shared_memory.py#L1-L53)
+- [runner_spec.md](file://runner_spec.md#L1-L292)
+- [protocol_adapter_spec.md](file://protocol_adapter_spec.md#L1-L184)
 
 ## 详细组件分析
 
@@ -128,7 +142,10 @@ Parse --> LoadMF["加载 manifest.json"]
 LoadMF --> ImportEP["导入入口类"]
 ImportEP --> NewSession["创建 Session"]
 NewSession --> WriteSHM["写入图片字节到模拟共享内存"]
-WriteSHM --> Setup["调用 setup()"]
+WriteSHM --> LaunchAdapter["启动适配器子进程 (默认)"]
+WriteSHM --> DirectImport["直接导入算法 (使用 --legacy-run)"]
+LaunchAdapter --> Setup["调用 setup()"]
+DirectImport --> Setup
 Setup --> StepStart["调用 on_step_start()"]
 StepStart --> PreExec["调用 pre_execute()"]
 PreExec --> Exec["调用 execute()"]
@@ -163,10 +180,16 @@ PrintHuman --> End
   - JSON 字符串形式的用户参数，例如 {"threshold":0.8}。
 - --json
   - 以 JSON 输出结果，便于自动化处理与二次分析。
+- --legacy-run
+  - **新增说明**：使用旧的本地直接导入执行路径。默认情况下，`run` 命令使用 `run_adapter` 函数在子进程中通过协议适配器执行算法，以更真实地模拟生产环境。使用此标志可回退到旧的 `run` 函数，该函数直接在主进程中导入并调用算法类。此标志主要用于调试适配器本身或与旧版本兼容。
+- --tail-logs
+  - 在适配器模式下实时输出子进程日志。此标志仅在未使用 `--legacy-run` 时有效。
 
 章节来源
 - [cli.py](file://procvision_algorithm_sdk/cli.py#L494-L513)
 - [cli.py](file://procvision_algorithm_sdk/cli.py#L558-L584)
+- [runner_spec.md](file://runner_spec.md#L1-L292)
+- [protocol_adapter_spec.md](file://protocol_adapter_spec.md#L1-L184)
 
 ### 内部上下文与数据流
 - Session 上下文
@@ -190,6 +213,7 @@ PrintHuman --> End
 ### 示例与输出格式对比
 - 使用示例
   - procvision-cli run ./algorithm-example --pid p001 --image ./test.jpg --params '{"threshold":0.8}'
+  - procvision-cli run ./algorithm-example --pid p001 --image ./test.jpg --legacy-run --params '{"threshold":0.8}' (使用旧模式)
 - 输出格式
   - JSON：便于程序解析与自动化测试。
   - 人类可读：包含 pre_execute 的 status/message，execute 的 status/result_status，以及 NG 时的 ng_reason 与 defect_rects 数量等关键信息。
@@ -203,6 +227,7 @@ PrintHuman --> End
 - 本地模拟生产环境，验证 pre_execute/execute 的返回结构与业务语义（result_status/defect_rects/ng_reason 等）。
 - 通过 --json 输出便于集成到 CI/CD 流水线，进行回归与性能回归测试。
 - 结合 on_step_start/on_step_finish 记录的诊断数据，评估算法耗时与稳定性。
+- **新增说明**：使用 `--tail-logs` 标志可以实时查看适配器子进程的日志输出，这对于调试算法内部逻辑和诊断通信问题非常有帮助。
 
 章节来源
 - [README.md](file://README.md#L1-L116)
@@ -261,6 +286,7 @@ CLI --> Manifest["algorithm_example/manifest.json"]
   - 未找到 manifest.json：确认项目根目录包含清单文件。
   - 图片文件不存在：检查 --image 路径。
   - --params 不是合法 JSON：修正为合法 JSON 字符串。
+  - **新增说明**：如果在适配器模式下遇到问题，如“adapter hello missing”或“pre 超时”，请检查 `procvision_algorithm_sdk.adapter` 模块是否正确安装，并尝试使用 `--legacy-run` 标志排除适配器问题。
 - 结果状态判断
   - run 命令根据 execute 的 status 判定退出码：status==OK 时退出码为 0，否则为非 0。
 - 测试用例参考
@@ -271,7 +297,7 @@ CLI --> Manifest["algorithm_example/manifest.json"]
 - [test_cli.py](file://tests/test_cli.py#L1-L20)
 
 ## 结论
-run 命令为算法开发者提供了贴近生产的本地验证能力：通过 manifest 入口类加载、Session 生命周期管理、共享内存图像模拟与标准结果结构，帮助在开发阶段快速定位问题、验证逻辑正确性与性能表现。配合 --json 输出，可无缝接入自动化测试与持续集成流程。
+run 命令为算法开发者提供了贴近生产的本地验证能力：通过 manifest 入口类加载、Session 生命周期管理、共享内存图像模拟与标准结果结构，帮助在开发阶段快速定位问题、验证逻辑正确性与性能表现。配合 --json 输出，可无缝接入自动化测试与持续集成流程。自 v0.0.6 版本起，该命令默认采用适配器子进程模式执行，以更真实地模拟生产环境的通信协议和进程隔离，同时保留 `--legacy-run` 标志以确保向后兼容。
 
 ## 附录
 
